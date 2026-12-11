@@ -3996,10 +3996,10 @@ async function renderRoleManagement() {
       const p = permMap[key] || { can_view:false, can_create:false, can_edit:false, can_delete:false };
       return `<tr>
         <td>${label}</td>
-        <td style="text-align:center;"><input type="checkbox" ${p.can_view?'checked':''} data-role="${role.id}" data-tab="${key}" data-perm="can_view" onchange="savePermChange(this)"></td>
-        <td style="text-align:center;"><input type="checkbox" ${p.can_create?'checked':''} data-role="${role.id}" data-tab="${key}" data-perm="can_create" onchange="savePermChange(this)"></td>
-        <td style="text-align:center;"><input type="checkbox" ${p.can_edit?'checked':''} data-role="${role.id}" data-tab="${key}" data-perm="can_edit" onchange="savePermChange(this)"></td>
-        <td style="text-align:center;"><input type="checkbox" ${p.can_delete?'checked':''} data-role="${role.id}" data-tab="${key}" data-perm="can_delete" onchange="savePermChange(this)"></td>
+        <td style="text-align:center;"><input type="checkbox" ${p.can_view?'checked':''} data-role="${role.id}" data-tab="${key}" data-perm="can_view" onchange="onPermToggle(this)"></td>
+        <td style="text-align:center;"><input type="checkbox" ${p.can_create?'checked':''} data-role="${role.id}" data-tab="${key}" data-perm="can_create" onchange="onPermToggle(this)"></td>
+        <td style="text-align:center;"><input type="checkbox" ${p.can_edit?'checked':''} data-role="${role.id}" data-tab="${key}" data-perm="can_edit" onchange="onPermToggle(this)"></td>
+        <td style="text-align:center;"><input type="checkbox" ${p.can_delete?'checked':''} data-role="${role.id}" data-tab="${key}" data-perm="can_delete" onchange="onPermToggle(this)"></td>
       </tr>`;
     }).join('');
 
@@ -4021,19 +4021,59 @@ async function renderRoleManagement() {
           </tr></thead>
           <tbody>${rows}</tbody>
         </table>
+        <div style="display:flex;align-items:center;gap:12px;margin-top:14px;">
+          <button class="btn btn-primary" id="role-save-${role.id}" onclick="saveRolePermissions('${role.id}')">💾 Save Permissions</button>
+          <span id="role-status-${role.id}" style="font-size:0.75rem;color:var(--text3);font-style:italic;"></span>
+        </div>
       </div>`;
     c.appendChild(block);
   }
 }
 
-async function savePermChange(checkbox) {
-  const roleId = checkbox.dataset.role;
-  const tabKey = checkbox.dataset.tab;
-  const perm   = checkbox.dataset.perm;
-  const val    = checkbox.checked;
-  const { error } = await db.from('role_permissions')
-    .upsert({ role_id: roleId, tab_key: tabKey, [perm]: val }, { onConflict: 'role_id,tab_key' });
-  if (error) { showToast('Error saving permission', true); checkbox.checked = !val; }
+// Checkbox change: keep permissions logical and flag the role as having unsaved changes
+function onPermToggle(cb) {
+  const roleId = cb.dataset.role, tab = cb.dataset.tab, perm = cb.dataset.perm;
+  const sel = (p) => document.querySelector(`input[data-role="${roleId}"][data-tab="${tab}"][data-perm="${p}"]`);
+  if (perm === 'can_view' && !cb.checked) {
+    ['can_create','can_edit','can_delete'].forEach(p => { sel(p).checked = false; });
+  } else if (perm !== 'can_view' && cb.checked) {
+    sel('can_view').checked = true; // can't create/edit/delete a tab you can't see
+  }
+  const st = document.getElementById(`role-status-${roleId}`);
+  if (st) { st.textContent = 'Unsaved changes'; st.style.color = 'var(--gold)'; }
+}
+
+// Save every tab row for a role in one call, then read back to confirm it stuck
+async function saveRolePermissions(roleId) {
+  const btn = document.getElementById(`role-save-${roleId}`);
+  const st  = document.getElementById(`role-status-${roleId}`);
+  const rows = Object.keys(TAB_LABELS).map(tab_key => {
+    const v = (p) => !!document.querySelector(`input[data-role="${roleId}"][data-tab="${tab_key}"][data-perm="${p}"]`)?.checked;
+    return { role_id: roleId, tab_key, can_view: v('can_view'), can_create: v('can_create'), can_edit: v('can_edit'), can_delete: v('can_delete') };
+  });
+  btn.disabled = true; btn.textContent = 'Saving…';
+  await ensureSession();
+  const { error } = await db.from('role_permissions').upsert(rows, { onConflict: 'role_id,tab_key' });
+  btn.disabled = false; btn.textContent = '💾 Save Permissions';
+  if (error) {
+    console.error('saveRolePermissions error:', error);
+    if (st) { st.textContent = 'Save failed: ' + error.message; st.style.color = 'var(--red)'; }
+    showToast('Error saving permissions: ' + error.message, true);
+    return;
+  }
+  // Verify what is actually in the database
+  const { data: saved } = await db.from('role_permissions').select('*').eq('role_id', roleId);
+  const mismatch = rows.some(r => {
+    const s = (saved||[]).find(x => x.tab_key === r.tab_key);
+    return !s || s.can_view!==r.can_view || s.can_create!==r.can_create || s.can_edit!==r.can_edit || s.can_delete!==r.can_delete;
+  });
+  if (mismatch) {
+    if (st) { st.textContent = 'Saved, but database values differ — check console'; st.style.color = 'var(--red)'; }
+    showToast('Permissions did not save correctly', true);
+    return;
+  }
+  if (st) { st.textContent = 'Saved ✓'; st.style.color = 'var(--teal)'; }
+  showToast('Permissions saved');
 }
 
 async function deleteRole(roleId, roleName) {
