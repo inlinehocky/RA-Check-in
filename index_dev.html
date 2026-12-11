@@ -236,6 +236,18 @@ textarea.field-input{resize:vertical;min-height:80px;margin-bottom:0;font-size:0
 .user-role-badge{font-size:0.65rem;font-weight:800;padding:2px 7px;border-radius:4px;letter-spacing:0.08em;}
 .role-owner{background:var(--gold-dim);color:var(--gold);border:1px solid var(--gold-border);}
 .role-employee{background:var(--border);color:var(--text3);}
+/* Role management */
+.role-block{border:1px solid var(--border2);border-radius:10px;margin-bottom:14px;overflow:hidden;}
+.role-block-head{display:flex;align-items:center;gap:10px;padding:12px 16px;background:var(--surface2);cursor:pointer;}
+.role-block-name{font-weight:700;font-size:0.88rem;flex:1;}
+.role-block-desc{font-size:0.72rem;color:var(--text3);font-style:italic;}
+.role-block-body{padding:14px 16px;display:none;}
+.role-block-body.open{display:block;}
+.perm-grid{width:100%;border-collapse:collapse;font-size:0.78rem;}
+.perm-grid th{text-align:left;padding:6px 10px;color:var(--text3);font-size:0.68rem;font-weight:800;letter-spacing:0.1em;text-transform:uppercase;border-bottom:1px solid var(--border);}
+.perm-grid td{padding:7px 10px;border-bottom:1px solid var(--border);}
+.perm-grid td:first-child{font-weight:600;color:var(--text2);}
+.perm-grid input[type=checkbox]{width:15px;height:15px;accent-color:var(--teal);cursor:pointer;}
 
 /* UPLOAD */
 .upload-zone{border:2px dashed var(--border2);border-radius:10px;padding:22px;text-align:center;
@@ -785,6 +797,26 @@ textarea.field-input{resize:vertical;min-height:80px;margin-bottom:0;font-size:0
           <button class="btn btn-primary" onclick="changePassword()">Save</button>
         </div>
       </div>
+
+      <!-- ROLE MANAGEMENT (owner only) -->
+      <div class="card" id="role-mgmt-card">
+        <div class="card-head">
+          <div><div class="card-title">🛡️ Role Management</div>
+            <div class="card-sub">Create roles and set tab permissions. Assign roles to employees in the Employees tab.</div></div>
+          <button class="btn btn-teal" style="font-size:0.75rem;padding:6px 14px;" onclick="showAddRoleForm()">+ New Role</button>
+        </div>
+        <!-- Add role form (hidden by default) -->
+        <div id="add-role-form" style="display:none;margin-bottom:18px;padding:14px;background:var(--surface2);border-radius:9px;border:1px solid var(--border2);">
+          <div class="section-label">New Role</div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+            <input class="field-input" type="text" id="new-role-name" placeholder="Role name (e.g. Manager)" style="flex:1;min-width:140px;margin-bottom:0;">
+            <input class="field-input" type="text" id="new-role-desc" placeholder="Description (optional)" style="flex:2;min-width:180px;margin-bottom:0;">
+            <button class="btn btn-primary" onclick="saveNewRole()">Create</button>
+            <button class="btn btn-outline" onclick="document.getElementById('add-role-form').style.display='none'">Cancel</button>
+          </div>
+        </div>
+        <div id="roles-list"></div>
+      </div>
     </div>
   </div>
 
@@ -1291,6 +1323,7 @@ function todayMMDDYYYY() {
 
 
 let currentUser = null;
+let currentPerms = {};   // tab_key → {can_view,can_create,can_edit,can_delete}; empty = owner (full access)
 let questions = [];      // all questions for current biz type
 let answers = {};
 let assignTarget = null;
@@ -1354,6 +1387,16 @@ async function doLogin() {
 async function completeLogin(data) {
   currentUser = data;
   localStorage.setItem('raparts_user', JSON.stringify(data));
+
+  // Load role permissions (owner has no role_id → full access, perms stay {})
+  currentPerms = {};
+  if (data.role !== 'owner' && data.role_id) {
+    const { data: perms } = await db.from('role_permissions')
+      .select('tab_key,can_view,can_create,can_edit,can_delete')
+      .eq('role_id', data.role_id);
+    (perms || []).forEach(p => { currentPerms[p.tab_key] = p; });
+  }
+
   const badge = document.getElementById('topbar-badge');
   badge.textContent = data.display_name || data.username;
   badge.className = 'user-badge' + (data.role === 'owner' ? ' owner' : '');
@@ -1362,6 +1405,13 @@ async function completeLogin(data) {
   document.getElementById('entry-date-sub').textContent = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
   await loadZones();
   showTab('tab-entry');
+}
+// Helper: returns true if current user can perform action on a tab
+function canDo(tabKey, action='can_view') {
+  if (currentUser?.role === 'owner') return true;
+  const p = currentPerms[tabKey];
+  if (!p) return false;
+  return !!p[action];
 }
 function doLogout() {
   currentUser = null; answers = {}; questions = []; selectedPhoto = null; selectedBiz = null;
@@ -1385,10 +1435,21 @@ async function ensureSession() {
 // ═══ NAV ═══
 function buildNav() {
   const nav = document.getElementById('nav-tabs'); nav.innerHTML = '';
-  const tabs = currentUser.role === 'owner'
-    ? [['tab-entry','📋 New Entry'],['tab-map','🗺️ Route Map'],['tab-all-entries','📊 All Entries'],['tab-businesses','🏢 Businesses'],['tab-users','👥 Employees'],['tab-questions','❓ Questions'],['tab-zones','📍 Zones & Regions'],['tab-settings','⚙️ Settings'],['tab-partsnow','🔧 PartsNow'],['tab-zone-optimizer','🗂️ Zone Optimizer'],['tab-help','❓ Help']]
-    : [['tab-entry','📋 New Entry'],['tab-map','🗺️ Route Map'],['tab-help','❓ Help']];
-  tabs.forEach(([id, label]) => {
+  const allTabs = [
+    ['tab-entry','📋 New Entry'],
+    ['tab-map','🗺️ Route Map'],
+    ['tab-all-entries','📊 All Entries'],
+    ['tab-businesses','🏢 Businesses'],
+    ['tab-users','👥 Employees'],
+    ['tab-questions','❓ Questions'],
+    ['tab-zones','📍 Zones & Regions'],
+    ['tab-settings','⚙️ Settings'],
+    ['tab-partsnow','🔧 PartsNow'],
+    ['tab-zone-optimizer','🗂️ Zone Optimizer'],
+    ['tab-help','❓ Help']
+  ];
+  allTabs.forEach(([id, label]) => {
+    if (!canDo(id, 'can_view')) return; // hide tabs the role can't view
     const b = document.createElement('div');
     b.className = 'nav-tab'; b.textContent = label; b.dataset.tab = id;
     b.onclick = () => showTab(id); nav.appendChild(b);
@@ -1405,10 +1466,10 @@ async function showTab(id) {
   if (id === 'tab-map') await renderMapPane();
   if (id === 'tab-all-entries') {
     await ensureSession();
-    document.getElementById('entry-revert-card').style.display = currentUser?.role === 'owner' ? '' : 'none';
+    document.getElementById('entry-revert-card').style.display = canDo('tab-all-entries','can_edit') ? '' : 'none';
     const approvalCard = document.getElementById('report-approval-card');
-    if (approvalCard) approvalCard.style.display = currentUser?.role === 'owner' ? '' : 'none';
-    if (currentUser?.role === 'owner') loadReportQueue();
+    if (approvalCard) approvalCard.style.display = canDo('tab-all-entries','can_edit') ? '' : 'none';
+    if (canDo('tab-all-entries','can_edit')) loadReportQueue();
     // Attach revert date listener now that the tab is visible
     const revertInput = document.getElementById('entry-revert-date');
     if (revertInput && !revertInput._listenerAttached) {
@@ -1430,7 +1491,7 @@ async function showTab(id) {
   if (id === 'tab-zone-optimizer') await renderZoneOptimizerTab();
   if (id === 'tab-help') {
     const ownerSection = document.getElementById('help-owner-section');
-    if (ownerSection) ownerSection.style.display = currentUser?.role === 'owner' ? '' : 'none';
+    if (ownerSection) ownerSection.style.display = currentUser?.role === 'owner' ? '' : 'none'; // help owner section stays owner-only
   }
 }
 
@@ -2382,10 +2443,10 @@ function entryHTML(e) {
     <div class="entry-footer">
       ${e.photo_url ? `<img class="entry-photo-thumb" src="${e.photo_url}" onclick="openLightbox('${e.photo_url}')" alt="Visit photo">` : ''}
       ${mapsUrl ? `<a class="entry-gps-link" href="${mapsUrl}" target="_blank">📍 View Location (±${Math.round(e.location_accuracy||0)}m)</a>` : '<span style="font-size:0.72rem;color:var(--text3);">📍 No GPS data</span>'}
-      ${(e.gps_flag && currentUser?.role === 'owner') ? `<button class="btn btn-danger" style="font-size:0.72rem;padding:4px 10px;margin-left:auto;" onclick="openGpsReviewModal('${e.id}')">🔍 Review GPS</button>` : ''}
-      ${currentUser?.role === 'owner' ? `<button class="btn btn-outline" style="font-size:0.72rem;padding:4px 10px;" onclick="openEditEntryModal('${e.id}')">✏️ Edit</button>` : ''}
-      ${currentUser?.role === 'owner' ? `<button class="btn btn-danger" style="font-size:0.72rem;padding:4px 10px;" onclick="deleteEntry('${e.id}')">🗑 Delete</button>` : ''}
-      ${currentUser?.role === 'owner' && e.account_number ? `<button class="btn btn-danger" style="font-size:0.72rem;padding:4px 10px;" onclick="deactivateEntryBusiness('${e.account_number}','${(e.business||'').replace(/'/g,'')}')">🚫 Deactivate Biz</button>` : ''}
+      ${(e.gps_flag && canDo('tab-all-entries','can_edit')) ? `<button class="btn btn-danger" style="font-size:0.72rem;padding:4px 10px;margin-left:auto;" onclick="openGpsReviewModal('${e.id}')">🔍 Review GPS</button>` : ''}
+      ${canDo('tab-all-entries','can_edit') ? `<button class="btn btn-outline" style="font-size:0.72rem;padding:4px 10px;" onclick="openEditEntryModal('${e.id}')">✏️ Edit</button>` : ''}
+      ${canDo('tab-all-entries','can_delete') ? `<button class="btn btn-danger" style="font-size:0.72rem;padding:4px 10px;" onclick="deleteEntry('${e.id}')">🗑 Delete</button>` : ''}
+      ${canDo('tab-all-entries','can_delete') && e.account_number ? `<button class="btn btn-danger" style="font-size:0.72rem;padding:4px 10px;" onclick="deactivateEntryBusiness('${e.account_number}','${(e.business||'').replace(/'/g,'')}')">🚫 Deactivate Biz</button>` : ''}
     </div>
   </div>`;
 }
@@ -3501,19 +3562,37 @@ async function setBusinessActive(acct, active) {
 // ═══ USERS TAB ═══
 async function renderUsersTab() {
   const { data: users } = await db.from('users').select('*').order('role');
+  const { data: roles } = await db.from('roles').select('*').order('name');
   const ul = document.getElementById('users-list'); ul.innerHTML = '';
   for (const u of (users||[])) {
     const { count } = await db.from('business_assignments').select('*',{count:'exact',head:true}).eq('username',u.username);
     const row = document.createElement('div'); row.className = 'user-row';
-    row.innerHTML = `<div class="user-name-badge">${u.display_name||u.username}</div>
-      <span style="font-size:0.75rem;color:var(--text3);">@${u.username}</span>
-      <div class="user-role-badge ${u.role==='owner'?'role-owner':'role-employee'}">${u.role}</div>
-      <span id="emp-count-${u.username}" style="font-size:0.72rem;color:var(--text3);flex:1;font-style:italic;">${count||0} assigned</span>
-      ${u.role!=='owner'?`<button class="btn btn-danger" onclick="removeEmployee('${u.username}')">Remove</button>`:''}`;
+    if (u.role === 'owner') {
+      row.innerHTML = `<div class="user-name-badge">${u.display_name||u.username}</div>
+        <span style="font-size:0.75rem;color:var(--text3);">@${u.username}</span>
+        <div class="user-role-badge role-owner">Owner</div>
+        <span style="font-size:0.72rem;color:var(--text3);flex:1;font-style:italic;">Full access — always</span>`;
+    } else {
+      const roleOpts = (roles||[]).map(r =>
+        `<option value="${r.id}" ${u.role_id===r.id?'selected':''}>${r.name}</option>`
+      ).join('');
+      row.innerHTML = `<div class="user-name-badge">${u.display_name||u.username}</div>
+        <span style="font-size:0.75rem;color:var(--text3);">@${u.username}</span>
+        <select class="field-input" style="margin-bottom:0;width:auto;font-size:0.75rem;padding:4px 8px;" onchange="assignUserRole('${u.username}',this.value)">
+          ${roleOpts}
+        </select>
+        <span id="emp-count-${u.username}" style="font-size:0.72rem;color:var(--text3);flex:1;font-style:italic;">${count||0} assigned</span>
+        <button class="btn btn-danger" onclick="removeEmployee('${u.username}')">Remove</button>`;
+    }
     ul.appendChild(row);
   }
   await renderEmpZoneList();
   await renderAssignPills();
+}
+async function assignUserRole(username, roleId) {
+  const { error } = await db.from('users').update({ role_id: roleId }).eq('username', username);
+  if (error) { showToast('Error updating role', true); return; }
+  showToast('Role updated');
 }
 
 // ═══ EMPLOYEE ZONE ASSIGNMENTS ═══
@@ -3749,7 +3828,10 @@ async function addEmployee() {
   const u=document.getElementById('new-emp-user').value.trim();
   const p=document.getElementById('new-emp-pass').value;
   if(!u||!p) { showToast('Username and password required'); return; }
-  const { error }=await db.from('users').insert({username:u,password:p,role:'employee',display_name:u});
+  // Look up default Rep role id
+  const { data: repRole } = await db.from('roles').select('id').eq('name','Rep').single();
+  const roleId = repRole?.id || null;
+  const { error }=await db.from('users').insert({username:u,password:p,role:'employee',display_name:u,role_id:roleId});
   if(error) { showToast(error.code==='23505'?'Username already taken':'Error adding employee'); return; }
   document.getElementById('new-emp-user').value=''; document.getElementById('new-emp-pass').value='';
   await renderUsersTab(); showToast('Employee added');
@@ -3827,6 +3909,9 @@ async function renderSettingsTab() {
   const sel=document.getElementById('pw-change-user'); sel.innerHTML='';
   const { data: users }=await db.from('users').select('username,display_name').order('role');
   (users||[]).forEach(u=>{ const o=document.createElement('option'); o.value=u.username; o.textContent=`${u.display_name||u.username} (@${u.username})`; sel.appendChild(o); });
+
+  // Role management (owner only)
+  if (currentUser?.role === 'owner') await renderRoleManagement();
 }
 
 async function saveAutoEmailSetting(enabled) {
@@ -3852,6 +3937,114 @@ async function saveSetting(type) {
   console.log('After save, reportSettings:', reportSettings);
   showToast(`${type} report count updated to ${val}`);
 }
+// ═══ ROLE MANAGEMENT ═══
+const TAB_LABELS = {
+  'tab-entry':          '📋 New Entry',
+  'tab-map':            '🗺️ Route Map',
+  'tab-all-entries':    '📊 All Entries',
+  'tab-businesses':     '🏢 Businesses',
+  'tab-users':          '👥 Employees',
+  'tab-questions':      '❓ Questions',
+  'tab-zones':          '📍 Zones & Regions',
+  'tab-settings':       '⚙️ Settings',
+  'tab-partsnow':       '🔧 PartsNow',
+  'tab-zone-optimizer': '🗂️ Zone Optimizer',
+  'tab-help':           '❓ Help'
+};
+
+function showAddRoleForm() {
+  document.getElementById('add-role-form').style.display = '';
+  document.getElementById('new-role-name').focus();
+}
+
+async function saveNewRole() {
+  const name = document.getElementById('new-role-name').value.trim();
+  const desc = document.getElementById('new-role-desc').value.trim();
+  if (!name) { showToast('Role name required'); return; }
+  const { data: role, error } = await db.from('roles').insert({ name, description: desc||null }).select().single();
+  if (error) { showToast(error.code==='23505'?'Role name already exists':'Error creating role',true); return; }
+  // Seed default permissions (view-only everything, no create/edit/delete)
+  const perms = Object.keys(TAB_LABELS).map(tab_key => ({
+    role_id: role.id, tab_key,
+    can_view: true, can_create: false, can_edit: false, can_delete: false
+  }));
+  await db.from('role_permissions').insert(perms);
+  document.getElementById('new-role-name').value = '';
+  document.getElementById('new-role-desc').value = '';
+  document.getElementById('add-role-form').style.display = 'none';
+  await renderRoleManagement();
+  showToast(`Role "${name}" created`);
+}
+
+async function renderRoleManagement() {
+  const c = document.getElementById('roles-list'); if (!c) return;
+  c.innerHTML = '<div style="font-size:0.8rem;color:var(--text3);padding:8px 0;">Loading…</div>';
+  const { data: roles } = await db.from('roles').select('*').order('name');
+  const { data: allPerms } = await db.from('role_permissions').select('*');
+  c.innerHTML = '';
+  if (!roles || !roles.length) {
+    c.innerHTML = '<div class="empty-state">No custom roles yet. Click "+ New Role" to create one.</div>';
+    return;
+  }
+  for (const role of roles) {
+    const perms = (allPerms||[]).filter(p => p.role_id === role.id);
+    const permMap = {};
+    perms.forEach(p => { permMap[p.tab_key] = p; });
+
+    const block = document.createElement('div'); block.className = 'role-block';
+    const rows = Object.entries(TAB_LABELS).map(([key, label]) => {
+      const p = permMap[key] || { can_view:false, can_create:false, can_edit:false, can_delete:false };
+      return `<tr>
+        <td>${label}</td>
+        <td style="text-align:center;"><input type="checkbox" ${p.can_view?'checked':''} data-role="${role.id}" data-tab="${key}" data-perm="can_view" onchange="savePermChange(this)"></td>
+        <td style="text-align:center;"><input type="checkbox" ${p.can_create?'checked':''} data-role="${role.id}" data-tab="${key}" data-perm="can_create" onchange="savePermChange(this)"></td>
+        <td style="text-align:center;"><input type="checkbox" ${p.can_edit?'checked':''} data-role="${role.id}" data-tab="${key}" data-perm="can_edit" onchange="savePermChange(this)"></td>
+        <td style="text-align:center;"><input type="checkbox" ${p.can_delete?'checked':''} data-role="${role.id}" data-tab="${key}" data-perm="can_delete" onchange="savePermChange(this)"></td>
+      </tr>`;
+    }).join('');
+
+    block.innerHTML = `
+      <div class="role-block-head" onclick="this.nextElementSibling.classList.toggle('open')">
+        <div class="role-block-name">${role.name}</div>
+        ${role.description ? `<div class="role-block-desc">${role.description}</div>` : ''}
+        <span style="font-size:0.68rem;color:var(--text3);margin-left:auto;">▼ Permissions</span>
+        ${role.name !== 'Rep' ? `<button class="btn btn-danger" style="font-size:0.7rem;padding:3px 10px;margin-left:8px;" onclick="event.stopPropagation();deleteRole('${role.id}','${role.name}')">Delete</button>` : ''}
+      </div>
+      <div class="role-block-body">
+        <table class="perm-grid">
+          <thead><tr>
+            <th style="width:40%">Tab</th>
+            <th style="text-align:center;">View</th>
+            <th style="text-align:center;">Create</th>
+            <th style="text-align:center;">Edit</th>
+            <th style="text-align:center;">Delete</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+    c.appendChild(block);
+  }
+}
+
+async function savePermChange(checkbox) {
+  const roleId = checkbox.dataset.role;
+  const tabKey = checkbox.dataset.tab;
+  const perm   = checkbox.dataset.perm;
+  const val    = checkbox.checked;
+  const { error } = await db.from('role_permissions')
+    .upsert({ role_id: roleId, tab_key: tabKey, [perm]: val }, { onConflict: 'role_id,tab_key' });
+  if (error) { showToast('Error saving permission', true); checkbox.checked = !val; }
+}
+
+async function deleteRole(roleId, roleName) {
+  if (!confirm(`Delete role "${roleName}"? Employees assigned to it will lose permissions.`)) return;
+  // Clear role_id from users first
+  await db.from('users').update({ role_id: null }).eq('role_id', roleId);
+  await db.from('roles').delete().eq('id', roleId);
+  await renderRoleManagement();
+  showToast(`Role "${roleName}" deleted`);
+}
+
 async function changePassword() {
   const username=document.getElementById('pw-change-user').value;
   const p1=document.getElementById('new-pw').value;
